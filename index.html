@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NETde卸 バーコード発注ツール</title>
+  <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --danger: #dc2626;
+      --border: #e5e7eb;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Meiryo", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+    }
+    .container {
+      max-width: 820px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+    }
+    h1 { font-size: 1.25rem; margin: 0 0 6px; }
+    h2 { font-size: 1rem; margin: 0 0 12px; }
+    p.desc { margin: 0; color: var(--muted); font-size: 0.9rem; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button {
+      border: none;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--primary);
+      color: #fff;
+    }
+    button:hover { background: var(--primary-hover); }
+    button.secondary { background: #e5e7eb; color: #111827; }
+    button.danger { background: var(--danger); color: #fff; padding: 6px 10px; font-size: 0.85rem; }
+    input, select {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+      font-size: 0.95rem;
+      background: #fff;
+    }
+    video {
+      width: 100%;
+      max-height: 300px;
+      background: #000;
+      border-radius: 10px;
+      margin-top: 10px;
+      display: none;
+    }
+    .status {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: #eff6ff;
+      color: #1e40af;
+      font-size: 0.9rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 0.9rem;
+    }
+    th, td {
+      border-bottom: 1px solid var(--border);
+      padding: 8px 6px;
+      text-align: left;
+      vertical-align: middle;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .qty-input { width: 76px; text-align: right; }
+    .badge {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      background: #fef3c7;
+      color: #92400e;
+    }
+    .small { font-size: 0.82rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>NETde卸 バーコード発注ツール</h1>
+      <p class="desc">出力形式：1行目「クイックオーダー」、2行目「品番,注文数」、3行目以降にデータ（BOM付きUTF-8 CSV）</p>
+    </div>
+
+    <!-- 1. 商品マスタ管理 -->
+    <div class="card">
+      <h2>1. 商品マスタ（JAN → NETde卸品番）</h2>
+      <div class="row">
+        <input type="file" id="masterFile" accept=".csv,.txt" />
+        <button class="secondary" id="downloadMasterSample">マスタ雛形DL</button>
+        <span class="small" id="masterCount">登録数: 0件</span>
+      </div>
+      <p class="small" style="margin-top:8px;">
+        マスタCSV形式：<code>JAN,品番,商品名</code>（例：<code>4901234567890,XXXX-01A,サンプル商品 12入</code>）※ブラウザの localStorage に自動保存されます。
+      </p>
+    </div>
+
+    <!-- 2. カメラ読取・手入力 -->
+    <div class="card">
+      <h2>2. バーコード読取 / 発注追加</h2>
+      <div class="row">
+        <button id="startScanBtn">カメラ起動</button>
+        <button class="secondary" id="stopScanBtn">停止</button>
+        <label class="small">
+          <input type="checkbox" id="autoAddCheck" checked /> 読取時に自動で+1追加
+        </label>
+      </div>
+      <video id="video" playsinline muted></video>
+      <div class="status" id="statusBox">待機中：カメラを起動するか、JAN/品番を入力してください。</div>
+
+      <div class="row" style="margin-top:12px;">
+        <input type="text" id="manualJan" placeholder="JANコードまたは品番" style="flex:1; min-width:180px;" />
+        <input type="number" id="manualQty" value="1" min="1" style="width:84px;" />
+        <button id="addManualBtn">追加</button>
+      </div>
+    </div>
+
+    <!-- 3. 発注リスト・CSV出力 -->
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <h2 style="margin:0;">3. 発注リスト</h2>
+        <div class="row">
+          <button id="exportCsvBtn">CSVダウンロード</button>
+          <button class="secondary" id="clearOrdersBtn">リストクリア</button>
+        </div>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>JAN</th>
+            <th>品番</th>
+            <th>商品名</th>
+            <th>注文数</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="orderBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const MASTER_KEY = 'netdeoroshi_master_v1';
+    const ORDER_KEY  = 'netdeoroshi_orders_v1';
+
+    let masterMap = loadMaster(); // jan -> { jan, code, name }
+    let orders = loadOrders();    // [{ jan, code, name, qty, unmatched }]
+
+    let codeReader = null;
+    let scanning = false;
+    let lastScanned = '';
+    let lastScannedAt = 0;
+
+    const statusBox = document.getElementById('statusBox');
+    const masterCountEl = document.getElementById('masterCount');
+    const orderBody = document.getElementById('orderBody');
+    const videoEl = document.getElementById('video');
+
+    function setStatus(msg) {
+      statusBox.textContent = msg;
+    }
+
+    function loadMaster() {
+      try {
+        const raw = localStorage.getItem(MASTER_KEY);
+        return raw ? JSON.parse(raw) : {};
+      } catch {
+        return {};
+      }
+    }
+
+    function saveMaster() {
+      localStorage.setItem(MASTER_KEY, JSON.stringify(masterMap));
+      renderMasterCount();
+    }
+
+    function renderMasterCount() {
+      masterCountEl.textContent = `登録数: ${Object.keys(masterMap).length}件`;
+    }
+
+    function loadOrders() {
+      try {
+        const raw = localStorage.getItem(ORDER_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function saveOrders() {
+      localStorage.setItem(ORDER_KEY, JSON.stringify(orders));
+      renderOrders();
+    }
+
+    function parseCsvLines(text) {
+      return text
+        .replace(/^\uFEFF/, '')
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean)
+        .map(line => line.split(',').map(cell => cell.replace(/^"|"$/g, '').trim()));
+    }
+
+    // マスタCSV読み込み
+    document.getElementById('masterFile').addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      const rows = parseCsvLines(text);
+      const nextMap = {};
+      rows.forEach((cols, idx) => {
+        const [jan, code, name] = cols;
+        if (!jan || !code) return;
+        if (idx === 0 && (jan.toLowerCase() === 'jan' || jan.includes('バーコード'))) return;
+        nextMap[jan] = { jan, code, name: name || '' };
+      });
+      masterMap = nextMap;
+      saveMaster();
+      setStatus(`マスタを ${Object.keys(masterMap).length} 件読み込みました。`);
+    });
+
+    // マスタ雛形DL
+    document.getElementById('downloadMasterSample').addEventListener('click', () => {
+      const csv = '\uFEFFJAN,品番,商品名\n4901234567890,XXXX-01A,サンプル商品\n';
+      downloadBlob(csv, 'netdeoroshi_master_sample.csv', 'text/csv;charset=utf-8;');
+    });
+
+    function addOrderItem(inputCode, qty = 1) {
+      const trimmed = (inputCode || '').trim();
+      if (!trimmed) return;
+      const addQty = Math.max(1, parseInt(qty, 10) || 1);
+
+      const hit = masterMap[trimmed];
+      const jan = hit ? hit.jan : trimmed;
+      const code = hit ? hit.code : trimmed;
+      const name = hit ? hit.name : '';
+      const unmatched = !hit;
+
+      const existing = orders.find(item => item.code === code);
+      if (existing) {
+        existing.qty += addQty;
+        if (!existing.name && name) existing.name = name;
+        existing.unmatched = existing.unmatched && unmatched;
+      } else {
+        orders.push({ jan, code, name, qty: addQty, unmatched });
+      }
+      saveOrders();
+
+      if (unmatched) {
+        setStatus(`未登録コード「${trimmed}」を品番扱いで追加しました（マスタ未照合）。`);
+      } else {
+        setStatus(`照合OK：${name || code}（品番: ${code}）を +${addQty} 追加しました。`);
+      }
+    }
+
+    function renderOrders() {
+      orderBody.innerHTML = '';
+      if (orders.length === 0) {
+        orderBody.innerHTML = '<tr><td colspan="5" class="small">発注データはありません。</td></tr>';
+        return;
+      }
+      orders.forEach((item, idx) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${escapeHtml(item.jan)}</td>
+          <td>
+            <input type="text" value="${escapeHtml(item.code)}" data-idx="${idx}" class="code-input" style="width:130px;" />
+            ${item.unmatched ? '<span class="badge">未照合</span>' : ''}
+          </td>
+          <td>${escapeHtml(item.name || '-')}</td>
+          <td><input type="number" min="1" value="${item.qty}" data-idx="${idx}" class="qty-input" /></td>
+          <td><button class="danger" data-del="${idx}">削除</button></td>
+        `;
+        orderBody.appendChild(tr);
+      });
+
+      orderBody.querySelectorAll('.code-input').forEach(inp => {
+        inp.addEventListener('change', (e) => {
+          const i = Number(e.target.dataset.idx);
+          orders[i].code = e.target.value.trim();
+          orders[i].unmatched = false;
+          saveOrders();
+        });
+      });
+
+      orderBody.querySelectorAll('.qty-input').forEach(inp => {
+        inp.addEventListener('change', (e) => {
+          const i = Number(e.target.dataset.idx);
+          orders[i].qty = Math.max(1, parseInt(e.target.value, 10) || 1);
+          saveOrders();
+        });
+      });
+
+      orderBody.querySelectorAll('button[data-del]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          const i = Number(e.target.dataset.del);
+          orders.splice(i, 1);
+          saveOrders();
+        });
+      });
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // 手動追加
+    document.getElementById('addManualBtn').addEventListener('click', () => {
+      const code = document.getElementById('manualJan').value;
+      const qty = document.getElementById('manualQty').value;
+      addOrderItem(code, qty);
+      document.getElementById('manualJan').value = '';
+      document.getElementById('manualQty').value = '1';
+      document.getElementById('manualJan').focus();
+    });
+
+    // カメラ読取（ZXing）
+    document.getElementById('startScanBtn').addEventListener('click', async () => {
+      if (scanning) return;
+      try {
+        if (!codeReader) {
+          codeReader = new ZXing.BrowserMultiFormatReader();
+        }
+        videoEl.style.display = 'block';
+        scanning = true;
+        setStatus('カメラを起動中...');
+
+        await codeReader.decodeFromConstraints(
+          { video: { facingMode: { ideal: 'environment' } } },
+          videoEl,
+          (result, err) => {
+            if (!scanning || !result) return;
+            const text = result.getText().trim();
+            const now = Date.now();
+            // 同一バーコードの連続誤読防止（1.5秒）
+            if (text === lastScanned && now - lastScannedAt < 1500) return;
+            lastScanned = text;
+            lastScannedAt = now;
+
+            document.getElementById('manualJan').value = text;
+            if (document.getElementById('autoAddCheck').checked) {
+              addOrderItem(text, 1);
+            } else {
+              setStatus(`読取完了：${text}（数量を確認して「追加」を押してください）`);
+            }
+          }
+        );
+        setStatus('スキャン中：バーコードをカメラに向けてください。');
+      } catch (e) {
+        scanning = false;
+        setStatus('カメラ起動に失敗しました（HTTPS接続とカメラ許可を確認してください）。');
+      }
+    });
+
+    document.getElementById('stopScanBtn').addEventListener('click', () => {
+      stopScanner();
+      setStatus('カメラを停止しました。');
+    });
+
+    function stopScanner() {
+      scanning = false;
+      if (codeReader) {
+        codeReader.reset();
+      }
+      videoEl.style.display = 'none';
+    }
+
+    // CSV出力（1行目: クイックオーダー, 2行目: 品番,注文数）
+    document.getElementById('exportCsvBtn').addEventListener('click', () => {
+      if (orders.length === 0) {
+        setStatus('出力する発注データがありません。');
+        return;
+      }
+      const lines = [
+        'クイックオーダー',
+        '品番,注文数',
+        ...orders.map(item => `${csvEscape(item.code)},${item.qty}`)
+      ];
+      const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      downloadBlob(csv, `クイックオーダー_${stamp}.csv`, 'text/csv;charset=utf-8;');
+      setStatus('CSVファイルを出力しました。');
+    });
+
+    function csvEscape(val) {
+      const s = String(val ?? '');
+      return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    }
+
+    function downloadBlob(content, filename, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    document.getElementById('clearOrdersBtn').addEventListener('click', () => {
+      if (!confirm('発注リストをすべてクリアしますか？')) return;
+      orders = [];
+      saveOrders();
+      setStatus('発注リストをクリアしました。');
+    });
+
+    // 初期描画
+    renderMasterCount();
+    renderOrders();
+  </script>
+</body>
+</html>
