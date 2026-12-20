@@ -36,7 +36,10 @@
       border-radius: 12px;
       padding: 16px;
       box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+      transition: background-color 0.18s ease;
     }
+    .card.flash-ok { background: #dcfce7; }
+    .card.flash-warn { background: #fef3c7; }
     h1 { font-size: 1.25rem; margin: 0 0 6px; }
     h2 { font-size: 1rem; margin: 0 0 12px; }
     p.desc { margin: 0; color: var(--muted); font-size: 0.9rem; }
@@ -54,7 +57,8 @@
     button:hover { background: var(--primary-hover); }
     button.secondary { background: #e5e7eb; color: #111827; }
     button.danger { background: var(--danger); color: #fff; padding: 6px 10px; font-size: 0.85rem; }
-    input, select {
+    button.small-btn { padding: 6px 10px; font-size: 0.82rem; }
+    input {
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 9px 10px;
@@ -118,19 +122,22 @@
         <span class="small" id="masterCount">登録数: 0件</span>
       </div>
       <p class="small" style="margin-top:8px;">
-        マスタCSV形式：<code>JAN,品番,商品名</code>（例：<code>4901234567890,XXXX-01A,サンプル商品 12入</code>）※ブラウザの localStorage に自動保存されます。
+        マスタCSV形式：<code>JAN,品番,商品名</code> ※ブラウザの localStorage に自動保存されます。
       </p>
     </div>
 
     <!-- 2. カメラ読取・手入力 -->
-    <div class="card">
+    <div class="card" id="scanCard">
       <h2>2. バーコード読取 / 発注追加</h2>
       <div class="row">
         <button id="startScanBtn">カメラ起動</button>
         <button class="secondary" id="stopScanBtn">停止</button>
-        <label class="small">
-          <input type="checkbox" id="autoAddCheck" checked /> 読取時に自動で+1追加
-        </label>
+        <button class="secondary" id="testFeedbackBtn">音・振動テスト</button>
+      </div>
+      <div class="row" style="margin-top:8px;">
+        <label class="small"><input type="checkbox" id="autoAddCheck" checked /> 読取時に自動で+1追加</label>
+        <label class="small"><input type="checkbox" id="soundCheck" checked /> 効果音</label>
+        <label class="small"><input type="checkbox" id="vibrateCheck" checked /> 振動（Android）</label>
       </div>
       <video id="video" playsinline muted></video>
       <div class="status" id="statusBox">待機中：カメラを起動するか、JAN/品番を入力してください。</div>
@@ -139,6 +146,7 @@
         <input type="text" id="manualJan" placeholder="JANコードまたは品番" style="flex:1; min-width:180px;" />
         <input type="number" id="manualQty" value="1" min="1" style="width:84px;" />
         <button id="addManualBtn">追加</button>
+        <button class="secondary" id="searchJumpBtn">コピー＆NETde卸を開く</button>
       </div>
     </div>
 
@@ -170,23 +178,85 @@
   <script>
     const MASTER_KEY = 'netdeoroshi_master_v1';
     const ORDER_KEY  = 'netdeoroshi_orders_v1';
+    const NETDEOROSHI_URL = 'https://netdeoroshi.com/order_list.php';
 
-    let masterMap = loadMaster(); // jan -> { jan, code, name }
-    let orders = loadOrders();    // [{ jan, code, name, qty, unmatched }]
+    let masterMap = loadMaster();
+    let orders = loadOrders();
 
     let codeReader = null;
     let scanning = false;
     let lastScanned = '';
     let lastScannedAt = 0;
+    let audioCtx = null;
 
     const statusBox = document.getElementById('statusBox');
     const masterCountEl = document.getElementById('masterCount');
     const orderBody = document.getElementById('orderBody');
     const videoEl = document.getElementById('video');
+    const scanCard = document.getElementById('scanCard');
 
     function setStatus(msg) {
       statusBox.textContent = msg;
     }
+
+    // 効果音（Web Audio API）
+    function ensureAudioContext() {
+      if (!audioCtx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx) audioCtx = new Ctx();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+    }
+
+    function playTone(freq, durationMs, delayMs = 0, type = 'sine') {
+      if (!document.getElementById('soundCheck').checked) return;
+      ensureAudioContext();
+      if (!audioCtx) return;
+
+      const start = audioCtx.currentTime + delayMs / 1000;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, start);
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.exponentialRampToValueAtTime(0.18, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + durationMs / 1000);
+
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(start);
+      osc.stop(start + durationMs / 1000 + 0.02);
+    }
+
+    function triggerFeedback(isMatched) {
+      // 画面フラッシュ
+      scanCard.classList.remove('flash-ok', 'flash-warn');
+      void scanCard.offsetWidth;
+      scanCard.classList.add(isMatched ? 'flash-ok' : 'flash-warn');
+      setTimeout(() => scanCard.classList.remove('flash-ok', 'flash-warn'), 260);
+
+      // 効果音
+      if (isMatched) {
+        playTone(1046, 90, 0, 'sine');
+        playTone(1318, 120, 95, 'sine');
+      } else {
+        playTone(330, 220, 0, 'triangle');
+      }
+
+      // 振動（Android Chrome対応）
+      if (document.getElementById('vibrateCheck').checked && navigator.vibrate) {
+        navigator.vibrate(isMatched ? [70] : [120, 60, 120]);
+      }
+    }
+
+    document.getElementById('testFeedbackBtn').addEventListener('click', () => {
+      ensureAudioContext();
+      triggerFeedback(true);
+      setStatus('音・振動テストを実行しました（iPhoneは振動非対応です）。');
+    });
 
     function loadMaster() {
       try {
@@ -229,7 +299,6 @@
         .map(line => line.split(',').map(cell => cell.replace(/^"|"$/g, '').trim()));
     }
 
-    // マスタCSV読み込み
     document.getElementById('masterFile').addEventListener('change', async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -247,7 +316,6 @@
       setStatus(`マスタを ${Object.keys(masterMap).length} 件読み込みました。`);
     });
 
-    // マスタ雛形DL
     document.getElementById('downloadMasterSample').addEventListener('click', () => {
       const csv = '\uFEFFJAN,品番,商品名\n4901234567890,XXXX-01A,サンプル商品\n';
       downloadBlob(csv, 'netdeoroshi_master_sample.csv', 'text/csv;charset=utf-8;');
@@ -273,6 +341,7 @@
         orders.push({ jan, code, name, qty: addQty, unmatched });
       }
       saveOrders();
+      triggerFeedback(!unmatched);
 
       if (unmatched) {
         setStatus(`未登録コード「${trimmed}」を品番扱いで追加しました（マスタ未照合）。`);
@@ -280,6 +349,20 @@
         setStatus(`照合OK：${name || code}（品番: ${code}）を +${addQty} 追加しました。`);
       }
     }
+
+    function copyAndOpenNetdeoroshi(code) {
+      const trimmed = (code || '').trim();
+      if (trimmed && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(trimmed).catch(() => {});
+      }
+      window.open(NETDEOROSHI_URL, '_blank', 'noopener');
+    }
+
+    document.getElementById('searchJumpBtn').addEventListener('click', () => {
+      const code = document.getElementById('manualJan').value || orders[orders.length - 1]?.jan || '';
+      copyAndOpenNetdeoroshi(code);
+      setStatus(code ? `「${code}」をコピーしてNETde卸を開きました。` : 'NETde卸を開きました。');
+    });
 
     function renderOrders() {
       orderBody.innerHTML = '';
@@ -297,7 +380,10 @@
           </td>
           <td>${escapeHtml(item.name || '-')}</td>
           <td><input type="number" min="1" value="${item.qty}" data-idx="${idx}" class="qty-input" /></td>
-          <td><button class="danger" data-del="${idx}">削除</button></td>
+          <td>
+            <button class="secondary small-btn" data-jump="${idx}">検索</button>
+            <button class="danger" data-del="${idx}">削除</button>
+          </td>
         `;
         orderBody.appendChild(tr);
       });
@@ -319,6 +405,13 @@
         });
       });
 
+      orderBody.querySelectorAll('button[data-jump]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          const i = Number(e.target.dataset.jump);
+          copyAndOpenNetdeoroshi(orders[i].jan || orders[i].code);
+        });
+      });
+
       orderBody.querySelectorAll('button[data-del]').forEach(btn => {
         btn.addEventListener('click', (e) => {
           const i = Number(e.target.dataset.del);
@@ -336,8 +429,8 @@
         .replace(/"/g, '&quot;');
     }
 
-    // 手動追加
     document.getElementById('addManualBtn').addEventListener('click', () => {
+      ensureAudioContext();
       const code = document.getElementById('manualJan').value;
       const qty = document.getElementById('manualQty').value;
       addOrderItem(code, qty);
@@ -346,9 +439,9 @@
       document.getElementById('manualJan').focus();
     });
 
-    // カメラ読取（ZXing）
     document.getElementById('startScanBtn').addEventListener('click', async () => {
       if (scanning) return;
+      ensureAudioContext();
       try {
         if (!codeReader) {
           codeReader = new ZXing.BrowserMultiFormatReader();
@@ -360,11 +453,10 @@
         await codeReader.decodeFromConstraints(
           { video: { facingMode: { ideal: 'environment' } } },
           videoEl,
-          (result, err) => {
+          (result) => {
             if (!scanning || !result) return;
             const text = result.getText().trim();
             const now = Date.now();
-            // 同一バーコードの連続誤読防止（1.5秒）
             if (text === lastScanned && now - lastScannedAt < 1500) return;
             lastScanned = text;
             lastScannedAt = now;
@@ -373,31 +465,25 @@
             if (document.getElementById('autoAddCheck').checked) {
               addOrderItem(text, 1);
             } else {
+              triggerFeedback(Boolean(masterMap[text]));
               setStatus(`読取完了：${text}（数量を確認して「追加」を押してください）`);
             }
           }
         );
         setStatus('スキャン中：バーコードをカメラに向けてください。');
-      } catch (e) {
+      } catch {
         scanning = false;
         setStatus('カメラ起動に失敗しました（HTTPS接続とカメラ許可を確認してください）。');
       }
     });
 
     document.getElementById('stopScanBtn').addEventListener('click', () => {
-      stopScanner();
+      scanning = false;
+      if (codeReader) codeReader.reset();
+      videoEl.style.display = 'none';
       setStatus('カメラを停止しました。');
     });
 
-    function stopScanner() {
-      scanning = false;
-      if (codeReader) {
-        codeReader.reset();
-      }
-      videoEl.style.display = 'none';
-    }
-
-    // CSV出力（1行目: クイックオーダー, 2行目: 品番,注文数）
     document.getElementById('exportCsvBtn').addEventListener('click', () => {
       if (orders.length === 0) {
         setStatus('出力する発注データがありません。');
@@ -436,7 +522,6 @@
       setStatus('発注リストをクリアしました。');
     });
 
-    // 初期描画
     renderMasterCount();
     renderOrders();
   </script>
